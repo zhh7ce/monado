@@ -65,6 +65,10 @@ static const char *driver_list[] = {
     "android",
 #endif
 
+#ifdef XRT_BUILD_DRIVER_CV10
+    "cv10",
+#endif
+
 #ifdef XRT_BUILD_DRIVER_ILLIXR
     "illixr",
 #endif

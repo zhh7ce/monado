@@ -68,6 +68,10 @@
 #include "android/android_prober.h"
 #endif
 
+#ifdef XRT_BUILD_DRIVER_CV10
+#include "cv10/cv10_interface.h"
+#endif
+
 #ifdef XRT_BUILD_DRIVER_ILLIXR
 #include "illixr/illixr_interface.h"
 #endif
@@ -249,6 +253,10 @@ xrt_auto_prober_create_func_t target_auto_list[] = {
 
 #ifdef XRT_BUILD_DRIVER_ANDROID
     android_create_auto_prober,
+#endif
+
+#ifdef XRT_BUILD_DRIVER_CV10
+    cv10_create_auto_prober,
 #endif
 
 #ifdef XRT_BUILD_DRIVER_ILLIXR

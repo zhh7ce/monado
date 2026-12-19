@@ -440,10 +440,22 @@ comp_window_direct_wayland_init(struct comp_target *w)
 	}
 
 	const char *requested_connector = debug_get_option_requested_connector();
+	char cv10_connector[64] = "";
 	if (requested_connector) {
 		COMP_INFO(w->c, "Requesting connector %s", requested_connector);
+	} else if (comp_window_direct_find_cv10_connector(cv10_connector, sizeof(cv10_connector))) {
+		/*
+		 * Project patch: when the user did not give an explicit connector,
+		 * auto-select the HUAWEI CV10 by its EDID monitor-name (HUAWEIAV03)
+		 * instead of blindly taking the first available connector. Falls
+		 * back to the first connector if the name is not offered by the
+		 * compositor's drm-lease.
+		 */
+		COMP_INFO(w->c, "Auto-detected CV10 connector %s (EDID HUAWEIAV03), requesting it", cv10_connector);
+		requested_connector = cv10_connector;
 	} else {
-		COMP_INFO(w->c, "No connector was chosen, will use first available connector");
+		COMP_INFO(w->c,
+		          "No connector was chosen and no CV10 connector detected, will use first available connector");
 	}
 
 	bool found = get_named_connector_or_first(w_wayland, requested_connector);

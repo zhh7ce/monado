@@ -12,9 +12,22 @@
 
 #include "main/comp_window.h"
 
+#include <stdbool.h>
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/*!
+ * Finds a Linux DRM connector whose EDID monitor-name is HUAWEIAV03 (HUAWEI
+ * VR Glass CV10) and writes the DRM connector name (e.g. "DP-1") to @p out.
+ * Used to auto-select the headset connector when no explicit override is set.
+ *
+ * @ingroup comp_main
+ */
+bool
+comp_window_direct_find_cv10_connector(char *out, size_t out_size);
 
 
 VkResult

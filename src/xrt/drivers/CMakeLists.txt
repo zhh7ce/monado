@@ -46,6 +46,108 @@ if(XRT_BUILD_DRIVER_CONTACTGLOVE)
 	list(APPEND ENABLED_DRIVERS contactglove)
 endif()
 
+if(XRT_BUILD_DRIVER_CV10)
+	# Four isolated C++ modules, each with PRIVATE include dirs so that a
+	# module can only see its own sources plus the other modules' public
+	# headers:
+	#   drm    : read-only DRM connector/EDID discovery and mode readback
+	#   usb    : libusb state machine (flat usb/*.cpp, usb/*.hpp; facade cv10_usb.hpp)
+	#   device : Monado xrt_device adapter, config, tracking/optics/panel policy
+	#   probe  : xrt_auto_prober entry (usb/drm presence checks -> device create)
+	# Only cv10_interface.h exposes the C ABI (extern "C").
+	# drv_cv10 stays as an INTERFACE aggregate so existing link targets
+	# (target_lists etc.) do not change.
+	add_library(
+		drv_cv10_drm STATIC
+		cv10/drm/cv10_drm.cpp
+		cv10/drm/cv10_drm.hpp
+		)
+	target_include_directories(drv_cv10_drm PRIVATE cv10/drm)
+	# Optional libdrm: enables active CRTC mode readback in cv10_drm.cpp. The
+	# driver builds and runs without it (readback simply reports unavailable).
+	if(LIBDRM_FOUND)
+		target_compile_definitions(drv_cv10_drm PRIVATE CV10_HAVE_LIBDRM)
+		target_link_libraries(drv_cv10_drm PRIVATE PkgConfig::LIBDRM)
+	endif()
+
+	add_library(
+		drv_cv10_usb STATIC
+		cv10/usb/cv10_hid.cpp
+		cv10/usb/cv10_hid.hpp
+		cv10/usb/cv10_pcui.cpp
+		cv10/usb/cv10_pcui.hpp
+		cv10/usb/cv10_proto.hpp
+		cv10/usb/cv10_usb.cpp
+		cv10/usb/cv10_usb.hpp
+		)
+	target_include_directories(
+		drv_cv10_usb
+		PRIVATE
+			cv10/usb
+			${LIBUSB1_INCLUDE_DIRS}
+		)
+	target_link_libraries(
+		drv_cv10_usb
+		PRIVATE
+			xrt-pthreads
+			${LIBUSB1_LIBRARIES}
+		)
+
+	add_library(
+		drv_cv10_device STATIC
+		cv10/cv10_interface.h
+		cv10/device/cv10_config.cpp
+		cv10/device/cv10_config.hpp
+		cv10/device/cv10_device.cpp
+		cv10/device/cv10_distortion.cpp
+		cv10/device/cv10_distortion.hpp
+		cv10/device/cv10_pose_models.hpp
+		)
+	target_include_directories(
+		drv_cv10_device
+		PRIVATE
+			cv10
+			cv10/device
+			cv10/usb
+			cv10/drm
+		)
+	target_link_libraries(
+		drv_cv10_device
+		PRIVATE
+			drv_cv10_usb
+			drv_cv10_drm
+			m
+			xrt-interfaces
+			aux_util
+			aux_os
+			aux_math
+		)
+	add_library(
+		drv_cv10_probe STATIC
+		cv10/probe/cv10_prober.cpp
+		)
+	target_include_directories(
+		drv_cv10_probe
+		PRIVATE
+			cv10
+			cv10/usb
+			cv10/drm
+		)
+	target_link_libraries(
+		drv_cv10_probe
+		PRIVATE
+			drv_cv10_device
+			drv_cv10_usb
+			drv_cv10_drm
+			xrt-interfaces
+			aux_util
+		)
+
+	add_library(drv_cv10 INTERFACE)
+	target_link_libraries(drv_cv10 INTERFACE drv_cv10_device drv_cv10_probe)
+	list(APPEND ENABLED_HEADSET_DRIVERS cv10)
+endif()
+
 if(XRT_BUILD_DRIVER_DAYDREAM)
 	add_library(
 		drv_daydream STATIC daydream/daydream_device.c daydream/daydream_device.h

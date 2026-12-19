@@ -13,6 +13,134 @@
 
 #include "util/u_misc.h"
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+
+#ifdef __linux__
+#include <dirent.h>
+#endif
+
+#ifdef __linux__
+/*
+ * Project patch: find the CV10 connector by its EDID monitor-name descriptor
+ * so the Wayland lease / VK display / RandR backends can auto-select it when
+ * no explicit connector option was given.
+ */
+#define COMP_CV10_EDID_PRODUCT "HUAWEIAV03"
+
+static bool
+comp_edid_matches_cv10(const unsigned char *edid, size_t len)
+{
+	if (len < 128 || edid[0] != 0x00 || edid[1] != 0xff || edid[6] != 0xff) {
+		return false;
+	}
+	for (int i = 0; i < 4; i++) {
+		const unsigned char *d = edid + 54 + i * 18;
+		if (d[0] != 0 || d[1] != 0 || d[3] != 0xfc) {
+			continue;
+		}
+		char name[16];
+		int o = 0;
+		for (int j = 0; j < 13 && o < (int)sizeof(name) - 1; j++) {
+			unsigned char c = d[5 + j];
+			if (c == 0 || c == 0x0a) {
+				break;
+			}
+			name[o++] = (char)c;
+		}
+		while (o > 0 && (name[o - 1] == ' ' || name[o - 1] == '\t')) {
+			o--;
+		}
+		name[o] = '\0';
+		if (strcasecmp(name, COMP_CV10_EDID_PRODUCT) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool
+comp_connector_is_cv10(const char *entry, bool *connected)
+{
+	char path[512];
+	char status[32] = "";
+	unsigned char edid[4096];
+	size_t len = 0;
+
+	*connected = false;
+	snprintf(path, sizeof(path), "/sys/class/drm/%s/status", entry);
+	FILE *f = fopen(path, "rb");
+	if (f != NULL) {
+		size_t n = fread(status, 1, sizeof(status) - 1, f);
+		fclose(f);
+		status[n] = '\0';
+		*connected = strncmp(status, "connected", 9) == 0;
+	}
+	snprintf(path, sizeof(path), "/sys/class/drm/%s/edid", entry);
+	f = fopen(path, "rb");
+	if (f == NULL) {
+		return false;
+	}
+	len = fread(edid, 1, sizeof(edid), f);
+	fclose(f);
+	return comp_edid_matches_cv10(edid, len);
+}
+
+bool
+comp_window_direct_find_cv10_connector(char *out, size_t out_size)
+{
+	DIR *dir;
+	struct dirent *de;
+	char best[64] = "";
+	bool have_best = false;
+	bool best_connected = false;
+
+	if (out == NULL || out_size == 0) {
+		return false;
+	}
+	out[0] = '\0';
+	dir = opendir("/sys/class/drm");
+	if (dir == NULL) {
+		return false;
+	}
+	while ((de = readdir(dir)) != NULL) {
+		const char *dash;
+		bool connected = false;
+		if (strncmp(de->d_name, "card", 4) != 0 || (dash = strchr(de->d_name, '-')) == NULL) {
+			continue;
+		}
+		if (!comp_connector_is_cv10(de->d_name, &connected)) {
+			continue;
+		}
+		if (!have_best || (connected && !best_connected)) {
+			snprintf(best, sizeof(best), "%s", dash + 1);
+			have_best = true;
+			best_connected = connected;
+			if (connected) {
+				break;
+			}
+		}
+	}
+	closedir(dir);
+	if (!have_best) {
+		return false;
+	}
+	snprintf(out, out_size, "%s", best);
+	return true;
+}
+#else
+bool
+comp_window_direct_find_cv10_connector(char *out, size_t out_size)
+{
+	if (out != NULL && out_size > 0) {
+		out[0] = '\0';
+	}
+	return false;
+}
+#endif
 
 static inline struct vk_bundle *
 get_vk(struct comp_target_swapchain *cts)
@@ -143,6 +271,15 @@ get_primary_display_mode(struct comp_target_swapchain *cts,
 	           new_frame_interval, (float)props.parameters.refreshRate / 1000.);
 
 	ct->c->frame_interval_ns = new_frame_interval;
+	ct->c->settings.nominal_frame_interval_ns = new_frame_interval;
+	/* Project patch: keep the HMD device's reported frame interval in sync
+	 * with the mode the display backend actually selected (e.g. 90 vs 70 Hz). */
+	if (ct->c->xdev != NULL && ct->c->xdev->hmd != NULL) {
+		ct->c->xdev->hmd->screens[0].nominal_frame_interval_ns = (uint64_t)new_frame_interval;
+	}
+	COMP_INFO(ct->c, "Selected display mode %dx%d@%.2fHz, frame interval %" PRId64 " ns synced to xdev",
+	          props.parameters.visibleRegion.width, props.parameters.visibleRegion.height,
+	          (float)props.parameters.refreshRate / 1000., new_frame_interval);
 
 	free(mode_properties);
 
