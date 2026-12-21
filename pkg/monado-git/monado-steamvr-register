@@ -1,0 +1,397 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: BSL-1.0
+#
+# monado-steamvr-register - detect the invoking user's SteamVR installation and
+# register the Monado CV10 SteamVR driver plugin with it.
+#
+# Run as the ordinary desktop/Steam user. Do not use sudo.
+#
+# Layout expected in the driver directory (installed by the Arch package):
+#   driver.vrdrivermanifest
+#   bin/linux64/driver_monado.so
+#   resources/
+
+set -u
+
+PROG=${0##*/}
+DEFAULT_DRIVER_DIR="/usr/share/steamvr-monado"
+DRIVER_DIR="${MONADO_STEAMVR_DRIVER_DIR:-$DEFAULT_DRIVER_DIR}"
+
+usage() {
+	cat <<EOF
+用法: $PROG [动作] [选项]
+
+动作:
+  register      检测并注册 Monado SteamVR 驱动（默认）
+  unregister    从 SteamVR 取消注册
+  status        只检测并显示当前状态，不做修改
+
+选项:
+  --steam-root DIR   指定 Steam 根目录（默认在当前用户的 HOME 下自动检测）
+  --steamvr DIR      指定 SteamVR 安装目录（默认在 Steam 库中查找）
+  --driver-dir DIR   指定 Monado 驱动目录（默认 $DEFAULT_DRIVER_DIR）
+  -h, --help         显示本帮助
+
+说明:
+  脚本按调用者的普通用户 HOME 查找 Steam 和 SteamVR，不会用 sudo。
+  驱动目录必须包含 driver.vrdrivermanifest 和 bin/linux64/driver_monado.so。
+  注册通过 SteamVR 自带的 vrpathreg 完成，结果写入 openvrpaths.vrpath。
+EOF
+}
+
+die() {
+	printf '错误: %s\n' "$*" >&2
+	exit 1
+}
+
+warn() {
+	printf '警告: %s\n' "$*" >&2
+}
+
+info() {
+	printf '  %s\n' "$*"
+}
+
+ACTION=register
+STEAM_ROOT_OVERRIDE=""
+STEAMVR_OVERRIDE=""
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	register | unregister | status)
+		ACTION="$1"
+		shift
+		;;
+	--steam-root)
+		[ $# -ge 2 ] || die "--steam-root 需要参数"
+		STEAM_ROOT_OVERRIDE="$2"
+		shift 2
+		;;
+	--steam-root=*)
+		STEAM_ROOT_OVERRIDE="${1#*=}"
+		shift
+		;;
+	--steamvr)
+		[ $# -ge 2 ] || die "--steamvr 需要参数"
+		STEAMVR_OVERRIDE="$2"
+		shift 2
+		;;
+	--steamvr=*)
+		STEAMVR_OVERRIDE="${1#*=}"
+		shift
+		;;
+	--driver-dir)
+		[ $# -ge 2 ] || die "--driver-dir 需要参数"
+		DRIVER_DIR="$2"
+		shift 2
+		;;
+	--driver-dir=*)
+		DRIVER_DIR="${1#*=}"
+		shift
+		;;
+	-h | --help)
+		usage
+		exit 0
+		;;
+	*)
+		die "未知参数: $1（用 --help 查看帮助）"
+		;;
+	esac
+done
+
+if [ "$(id -u)" -eq 0 ]; then
+	if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+		die "请以普通用户 $SUDO_USER 运行，不要使用 sudo：sudo -u $SUDO_USER $PROG ..."
+	fi
+	die "请以需要注册的 Steam 普通用户运行，不要使用 root/sudo。"
+fi
+
+[ -n "${HOME:-}" ] || die "HOME 未设置"
+CURRENT_USER="$(id -un)"
+
+# ---------------------------------------------------------------------------
+# Steam / SteamVR detection
+# ---------------------------------------------------------------------------
+
+STEAM_ROOTS=()
+LIBRARY_DIRS=()
+
+add_steam_root() {
+	local dir="$1" real i
+	[ -d "$dir" ] || return 0
+	real="$(cd "$dir" 2>/dev/null && pwd -P)" || return 0
+	for ((i = 0; i < ${#STEAM_ROOTS[@]}; i++)); do
+		[ "${STEAM_ROOTS[$i]}" = "$real" ] && return 0
+	done
+	STEAM_ROOTS+=("$real")
+}
+
+add_library_dir() {
+	local dir="$1" real i
+	[ -d "$dir" ] || return 0
+	real="$(cd "$dir" 2>/dev/null && pwd -P)" || return 0
+	for ((i = 0; i < ${#LIBRARY_DIRS[@]}; i++)); do
+		[ "${LIBRARY_DIRS[$i]}" = "$real" ] && return 0
+	done
+	LIBRARY_DIRS+=("$real")
+}
+
+if [ -n "$STEAM_ROOT_OVERRIDE" ]; then
+	add_steam_root "$STEAM_ROOT_OVERRIDE"
+else
+	add_steam_root "$HOME/.steam/steam"
+	add_steam_root "$HOME/.local/share/Steam"
+	add_steam_root "$HOME/.steam/debian-installation"
+	add_steam_root "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"
+fi
+
+[ "${#STEAM_ROOTS[@]}" -gt 0 ] || die "在用户 $CURRENT_USER 的 HOME ($HOME) 下未找到 Steam 目录（已检查 ~/.steam/steam、~/.local/share/Steam 等）。"
+
+for root in "${STEAM_ROOTS[@]}"; do
+	add_library_dir "$root"
+	for vdf in "$root/config/libraryfolders.vdf" "$root/steamapps/libraryfolders.vdf"; do
+		[ -f "$vdf" ] || continue
+		while IFS= read -r libpath; do
+			[ -n "$libpath" ] && add_library_dir "$libpath"
+		done < <(sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$vdf" 2>/dev/null)
+	done
+done
+
+find_steamvr() {
+	local dir i
+	if [ -n "$STEAMVR_OVERRIDE" ]; then
+		[ -d "$STEAMVR_OVERRIDE" ] || return 1
+		(cd "$STEAMVR_OVERRIDE" 2>/dev/null && pwd -P)
+		return $?
+	fi
+	for ((i = 0; i < ${#LIBRARY_DIRS[@]}; i++)); do
+		dir="${LIBRARY_DIRS[$i]}/steamapps/common/SteamVR"
+		if [ -d "$dir" ]; then
+			(cd "$dir" 2>/dev/null && pwd -P)
+			return $?
+		fi
+	done
+	return 1
+}
+
+find_vrpathreg() {
+	local dir="$1" cand found
+	for cand in "$dir/bin/linux64/vrpathreg" "$dir/bin/linux32/vrpathreg" "$dir/bin/vrpathreg"; do
+		if [ -f "$cand" ] && [ -x "$cand" ]; then
+			printf '%s\n' "$cand"
+			return 0
+		fi
+	done
+	found="$(find "$dir" -maxdepth 4 -type f -name vrpathreg 2>/dev/null | sort | head -n 1 || true)"
+	if [ -n "$found" ] && [ -x "$found" ]; then
+		printf '%s\n' "$found"
+		return 0
+	fi
+	return 1
+}
+
+find_openvrpaths() {
+	local cand
+	for cand in \
+		"$HOME/.steam/steam/config/openvrpaths.vrpath" \
+		"$HOME/.local/share/Steam/config/openvrpaths.vrpath" \
+		"$HOME/.config/openvr/openvrpaths.vrpath"; do
+		if [ -f "$cand" ]; then
+			printf '%s\n' "$cand"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# ---------------------------------------------------------------------------
+# Monado driver bundle detection
+# ---------------------------------------------------------------------------
+
+DRIVER_REAL=""
+DRIVER_SO=""
+DRIVER_MISSING_REASON=""
+
+check_driver_dir() {
+	local dir="$1" cand
+	DRIVER_REAL=""
+	DRIVER_SO=""
+	DRIVER_MISSING_REASON=""
+
+	if [ ! -d "$dir" ]; then
+		DRIVER_MISSING_REASON="驱动目录不存在: $dir"
+		return 1
+	fi
+	if [ ! -f "$dir/driver.vrdrivermanifest" ]; then
+		DRIVER_MISSING_REASON="缺少 $dir/driver.vrdrivermanifest"
+		return 1
+	fi
+	for cand in "$dir/bin/linux64/driver_monado.so" "$dir/bin/linux32/driver_monado.so"; do
+		if [ -f "$cand" ]; then
+			DRIVER_SO="$cand"
+			break
+		fi
+	done
+	if [ -z "$DRIVER_SO" ]; then
+		DRIVER_MISSING_REASON="缺少 $dir/bin/linux64/driver_monado.so（或 linux32）"
+		return 1
+	fi
+	DRIVER_REAL="$(cd "$dir" 2>/dev/null && pwd -P)"
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# Detection and reporting
+# ---------------------------------------------------------------------------
+
+printf '用户: %s (HOME=%s)\n' "$CURRENT_USER" "$HOME"
+printf 'Steam 根目录:\n'
+for root in "${STEAM_ROOTS[@]}"; do
+	info "$root"
+done
+
+STEAMVR_DIR="$(find_steamvr || true)"
+VRPATHREG=""
+if [ -n "$STEAMVR_DIR" ]; then
+	VRPATHREG="$(find_vrpathreg "$STEAMVR_DIR" || true)"
+fi
+
+DRIVER_OK=0
+if check_driver_dir "$DRIVER_DIR"; then
+	DRIVER_OK=1
+fi
+
+if [ -n "$STEAMVR_DIR" ]; then
+	printf 'SteamVR: %s\n' "$STEAMVR_DIR"
+	if [ -n "$VRPATHREG" ]; then
+		info "vrpathreg: $VRPATHREG"
+	else
+		warn "SteamVR 目录存在，但未找到可执行的 vrpathreg（安装可能不完整）"
+	fi
+else
+	printf 'SteamVR: 未安装（在用户 %s 的 Steam 库中未找到 steamapps/common/SteamVR）\n' "$CURRENT_USER"
+fi
+
+if [ "$DRIVER_OK" -eq 1 ]; then
+	printf 'Monado SteamVR 驱动: %s\n' "$DRIVER_REAL"
+	info "插件: $DRIVER_SO"
+	if grep -aq 'cv10_create_auto_prober' "$DRIVER_SO" 2>/dev/null; then
+		info "CV10 prober: 已包含"
+	else
+		warn "插件中未找到 cv10_create_auto_prober 符号；这可能是未包含 CV10 的构建"
+	fi
+	if command -v ldd >/dev/null 2>&1; then
+		missing_libs="$(ldd "$DRIVER_SO" 2>/dev/null | grep 'not found' || true)"
+		if [ -n "$missing_libs" ]; then
+			warn "插件有未解析的动态库依赖:"
+			printf '%s\n' "$missing_libs" >&2
+		fi
+	fi
+else
+	printf 'Monado SteamVR 驱动: 未安装或损坏（%s）\n' "$DRIVER_MISSING_REASON"
+fi
+
+OPENVRPATHS="$(find_openvrpaths || true)"
+if [ -n "$OPENVRPATHS" ]; then
+	printf 'openvrpaths.vrpath: %s\n' "$OPENVRPATHS"
+else
+	printf 'openvrpaths.vrpath: 尚未生成（可能还没有启动过 SteamVR）\n'
+fi
+
+REG_PATH="${DRIVER_REAL:-$DRIVER_DIR}"
+
+vrpath_show() {
+	"$VRPATHREG" show 2>&1 || true
+}
+
+is_registered() {
+	local path="$1"
+	vrpath_show | grep -Fq -- "$path"
+}
+
+require_steamvr() {
+	if [ -z "$STEAMVR_DIR" ]; then
+		die "用户 $CURRENT_USER 的 Steam 库中未安装 SteamVR。请先在 Steam 安装 SteamVR（AppID 250820），启动一次后再运行本工具。"
+	fi
+	if [ -z "$VRPATHREG" ]; then
+		die "SteamVR 安装不完整：$STEAMVR_DIR 下未找到可执行的 vrpathreg。请在 Steam 中验证 SteamVR 文件完整性。"
+	fi
+}
+
+require_driver_for_register() {
+	if [ "$DRIVER_OK" -ne 1 ]; then
+		die "Monado SteamVR 驱动未安装完整：$DRIVER_MISSING_REASON。请先安装 monado-git 包（含 /usr/share/steamvr-monado），或用 --driver-dir 指定驱动目录。"
+	fi
+}
+
+if [ "$ACTION" = "status" ]; then
+	if [ -n "$VRPATHREG" ]; then
+		show_out="$(vrpath_show)"
+		if printf '%s\n' "$show_out" | grep -Fq -- "$REG_PATH"; then
+			printf 'SteamVR 注册状态: 已注册 (%s)\n' "$REG_PATH"
+		else
+			printf 'SteamVR 注册状态: 未注册\n'
+		fi
+	else
+		printf 'SteamVR 注册状态: 无法检查（SteamVR 或 vrpathreg 不可用）\n'
+	fi
+	if [ -n "$STEAMVR_DIR" ] && [ -n "$VRPATHREG" ] && [ "$DRIVER_OK" -eq 1 ]; then
+		exit 0
+	fi
+	exit 1
+fi
+
+if [ "$ACTION" = "register" ]; then
+	require_steamvr
+	require_driver_for_register
+
+	if is_registered "$REG_PATH"; then
+		printf '已注册: %s\n' "$REG_PATH"
+		exit 0
+	fi
+
+	printf '正在通过 SteamVR vrpathreg 注册: %s\n' "$REG_PATH"
+	add_out="$("$VRPATHREG" adddriver "$REG_PATH" 2>&1)"
+	rc=$?
+	if [ -n "$add_out" ]; then
+		printf '%s\n' "$add_out"
+	fi
+	if [ "$rc" -ne 0 ]; then
+		die "vrpathreg adddriver 失败（退出码 $rc）。若 SteamVR 尚未首次启动，请先启动一次后重试。"
+	fi
+
+	show_out="$(vrpath_show)"
+	if printf '%s\n' "$show_out" | grep -Fq -- "$REG_PATH"; then
+		printf '注册成功: %s\n' "$REG_PATH"
+		printf '启动 SteamVR 后，可在 设置 -> 开发者 中确认 Monado 驱动已加载。\n'
+		printf '注意: 不要同时运行 OpenXR 的 monado-service，以免双方同时占用 CV10。\n'
+		exit 0
+	fi
+	die "vrpathreg adddriver 返回成功，但 vrpathreg show 中未找到 $REG_PATH。请检查 SteamVR 配置。"
+fi
+
+if [ "$ACTION" = "unregister" ]; then
+	require_steamvr
+
+	if ! is_registered "$REG_PATH"; then
+		printf '当前未注册: %s\n' "$REG_PATH"
+		exit 0
+	fi
+
+	printf '正在从 SteamVR 取消注册: %s\n' "$REG_PATH"
+	rem_out="$("$VRPATHREG" removedriver "$REG_PATH" 2>&1)"
+	rc=$?
+	if [ -n "$rem_out" ]; then
+		printf '%s\n' "$rem_out"
+	fi
+	if [ "$rc" -ne 0 ]; then
+		die "vrpathreg removedriver 失败（退出码 $rc）。"
+	fi
+
+	show_out="$(vrpath_show)"
+	if printf '%s\n' "$show_out" | grep -Fq -- "$REG_PATH"; then
+		die "取消注册后 vrpathreg show 中仍存在 $REG_PATH。"
+	fi
+	printf '已取消注册: %s\n' "$REG_PATH"
+	exit 0
+fi

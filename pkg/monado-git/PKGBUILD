@@ -2,7 +2,7 @@
  
 pkgname="monado-git"
 _srcdir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-pkgver=0.r2.g9af4012
+pkgver=0.0.0
 pkgrel=1
 pkgdesc='The open source OpenXR runtime.'
 arch=('i686' 'x86_64')
@@ -41,7 +41,8 @@ build() {
     -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -GNinja -B"$srcdir"/monado-build -S "$_srcdir" \
     -DXRT_HAVE_SYSTEM_CJSON:BOOL='OFF' \
-    -DXRT_BUILD_DRIVER_CV10:BOOL='ON'
+    -DXRT_BUILD_DRIVER_CV10:BOOL='ON' \
+    -DXRT_FEATURE_STEAMVR_PLUGIN:BOOL='ON'
 
   ninja -C "$srcdir"/monado-build
 }
@@ -52,6 +53,7 @@ package() {
 
   install -Dm644 "$startdir/70-monado-cv10.rules" "$pkgdir/usr/lib/udev/rules.d/70-monado-cv10.rules"
   install -Dm644 "$startdir/70-xrhardware.rules" "$pkgdir/usr/lib/udev/rules.d/70-xrhardware.rules"
+  install -Dm755 "$startdir/monado-steamvr-register" "$pkgdir/usr/bin/monado-steamvr-register"
   install -Dm644 "$startdir/60-monado-openxr.conf" "$pkgdir/usr/lib/environment.d/60-monado-openxr.conf"
   install -Dm644 "$_srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
