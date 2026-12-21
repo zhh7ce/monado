@@ -1,0 +1,2 @@
+# HUAWEI VR Glass CV10 HID / PCUI control interface (12d1:107e)
+SUBSYSTEM=="usb", ATTR{idVendor}=="12d1", ATTR{idProduct}=="107e", TAG+="uaccess"

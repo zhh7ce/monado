@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# cv10-doctor: check the HUAWEI VR Glass CV10 driver setup for Monado.
+# Run as the desktop user (not root).
+
+set -u
+
+RUNTIME_JSON=/usr/share/openxr/1/openxr_monado.json
+n_ok=0
+n_warn=0
+n_fail=0
+
+pass() { printf '  [ OK ] %s\n' "$*"; n_ok=$((n_ok + 1)); }
+warn() { printf '  [WARN] %s\n' "$*"; n_warn=$((n_warn + 1)); }
+fail() { printf '  [FAIL] %s\n' "$*"; n_fail=$((n_fail + 1)); }
+section() { printf '\n== %s ==\n' "$*"; }
+
+section "软件包文件"
+for f in \
+	/usr/bin/monado-service \
+	/usr/bin/monado-cli \
+	/usr/bin/cv10-doctor \
+	/usr/share/openxr/1/openxr_monado.json \
+	/usr/lib/udev/rules.d/70-monado-cv10.rules \
+	/usr/lib/environment.d/60-monado-openxr.conf; do
+	if [ -e "$f" ]; then
+		pass "$f"
+	else
+		fail "缺少 $f（重新执行 makepkg -si）"
+	fi
+done
+
+if getcap /usr/bin/monado-service 2>/dev/null | grep -q cap_sys_nice; then
+	pass "monado-service 已有 cap_sys_nice"
+else
+	warn "monado-service 缺少 cap_sys_nice（重新安装包会重新 setcap）"
+fi
+
+if grep -aq "CV10 HMD Auto-Prober" /usr/bin/monado-service 2>/dev/null; then
+	pass "monado-service 已编入 CV10 驱动"
+else
+	fail "monado-service 中找不到 CV10 驱动"
+fi
+
+section "USB 设备 12d1:107e"
+usb_path=""
+for d in /sys/bus/usb/devices/*; do
+	[ -f "$d/idVendor" ] || continue
+	if [ "$(cat "$d/idVendor" 2>/dev/null)" = "12d1" ] && [ "$(cat "$d/idProduct" 2>/dev/null)" = "107e" ]; then
+		usb_path="$d"
+		break
+	fi
+done
+
+if [ -n "$usb_path" ]; then
+	pass "找到 USB 12d1:107e（$(cat "$usb_path/product" 2>/dev/null)）"
+	bus=$(printf '%03d' "$(cat "$usb_path/busnum")")
+	dev=$(printf '%03d' "$(cat "$usb_path/devnum")")
+	node="/dev/bus/usb/$bus/$dev"
+	if [ -e "$node" ]; then
+		if [ -r "$node" ] && [ -w "$node" ]; then
+			pass "当前用户可读写 $node"
+		else
+			fail "当前用户不可读写 $node（需要拔插设备使 udev 规则生效，或重新登录）"
+		fi
+	else
+		warn "找不到设备节点 $node"
+	fi
+else
+	fail "未发现 USB 12d1:107e（头显未连接、未插好或线缆问题）"
+fi
+
+section "DRM 显示链路"
+cv10_conn=""
+for e in /sys/class/drm/card*-*/edid; do
+	[ -s "$e" ] || continue
+	if grep -aq "HUAWEIAV03" "$e"; then
+		cv10_conn="${e%/edid}"
+		break
+	fi
+done
+
+if [ -n "$cv10_conn" ]; then
+	card=$(basename "$(dirname "$cv10_conn")")
+	conn=$(basename "$cv10_conn")
+	pass "找到 CV10 连接器 $card/$conn status=$(cat "$cv10_conn/status" 2>/dev/null)"
+else
+	fail "没有找到 EDID 为 HUAWEIAV03 的 DRM 连接器"
+	echo "       当前连接器状态："
+	for s in /sys/class/drm/card*-*/status; do
+		[ -f "$s" ] || continue
+		printf '         %-20s %s\n' "$(basename "$(dirname "$s")")" "$(cat "$s" 2>/dev/null)"
+	done
+	echo "       检查头显的 DP / USB-C DP Alt Mode 连接；驱动唤醒面板后如仍无连接器，请换线或换端口"
+fi
+
+drm_rw=""
+for dev in /dev/dri/card[0-9]*; do
+	[ -e "$dev" ] || continue
+	if [ -r "$dev" ] && [ -w "$dev" ]; then
+		drm_rw="$dev"
+		break
+	fi
+done
+if [ -n "$drm_rw" ]; then
+	pass "当前用户可访问 $drm_rw"
+elif [ -d /dev/dri ]; then
+	warn "当前用户无法读写 /dev/dri/card*（加入 video、render 组并重新登录）"
+else
+	warn "当前环境看不到 /dev/dri"
+fi
+
+section "OpenXR 运行时环境变量"
+if [ -e "$RUNTIME_JSON" ]; then
+	pass "运行时描述文件存在：$RUNTIME_JSON"
+else
+	fail "找不到 $RUNTIME_JSON"
+fi
+
+if [ "${XR_RUNTIME_JSON:-}" = "$RUNTIME_JSON" ]; then
+	pass "当前 shell 已设置 XR_RUNTIME_JSON"
+else
+	warn "当前 shell 未设置 XR_RUNTIME_JSON（重新登录后由 60-monado-openxr.conf 生效）"
+	echo "       临时使用：export XR_RUNTIME_JSON=$RUNTIME_JSON"
+fi
+
+if systemctl --user show-environment 2>/dev/null | grep -q "^XR_RUNTIME_JSON=$RUNTIME_JSON$"; then
+	pass "systemd user 环境已包含 XR_RUNTIME_JSON"
+else
+	warn "systemd user 环境尚未包含 XR_RUNTIME_JSON（重新登录或重启后生效）"
+fi
+
+section "驱动探测"
+svc_running=0
+if systemctl --user is-active --quiet monado.service 2>/dev/null || pgrep -u "$USER" -x monado-service >/dev/null 2>&1; then
+	svc_running=1
+fi
+
+if [ "$svc_running" -eq 1 ]; then
+	pass "monado-service 正在运行"
+	if journalctl --user -u monado.service -b --no-pager 2>/dev/null | grep -q "CV10: created HMD"; then
+		pass "本次启动的 monado.service 日志中已创建 CV10 HMD"
+	else
+		warn "本次启动的日志里没有 'CV10: created HMD'（journalctl --user -u monado.service -b 查看）"
+	fi
+	echo "       monado-service 正在运行，跳过 monado-cli test 以免抢占 USB"
+elif command -v monado-cli >/dev/null 2>&1; then
+	tmp=$(mktemp)
+	XRT_LOG=info timeout 20 monado-cli test >"$tmp" 2>&1
+	rc=$?
+	if grep -q "CV10: created HMD" "$tmp"; then
+		pass "驱动创建 HMD 成功"
+		grep -m1 "CV10: created HMD" "$tmp" | sed 's/^/         /'
+	else
+		fail "monado-cli test 未创建 CV10 HMD（exit=$rc）"
+		grep -E "CV10|LIBUSB|failed|error" "$tmp" | head -10 | sed 's/^/         /'
+	fi
+	if grep -q "failed to open USB IMU" "$tmp"; then
+		fail "USB 打开失败：$(grep -m1 -o 'failed to open USB IMU.*' "$tmp")"
+	fi
+	if grep -q "DRM connector HUAWEIAV03 not found" "$tmp"; then
+		fail "探测时未找到 HUAWEIAV03 连接器（显示输出会失败）"
+	fi
+	rm -f "$tmp"
+else
+	fail "找不到 monado-cli"
+fi
+
+section "结果"
+printf '  OK=%d  WARN=%d  FAIL=%d\n' "$n_ok" "$n_warn" "$n_fail"
+if [ "$n_fail" -eq 0 ]; then
+	echo "  基础检查通过。端到端验证：systemctl --user start monado.service 后运行 monado-gui"
+	exit 0
+fi
+echo "  存在失败项，请按上面的提示处理后重新运行 cv10-doctor"
+exit 1

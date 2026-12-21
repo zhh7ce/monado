@@ -1,0 +1,57 @@
+# Maintainer: Christoph Haag <christoph.haag@collabora.com>
+ 
+pkgname="monado-git"
+_srcdir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+pkgver=0.r2.g9af4012
+pkgrel=1
+pkgdesc='The open source OpenXR runtime.'
+arch=('i686' 'x86_64')
+url='https://monado.dev'
+depends=('openxr' 'vulkan-icd-loader' 'libgl' 'wayland' 'libcap' 'libbsd' 'libdrm' 'openvr'
+         'libusb' 'systemd-libs' 'libxcb' 'libx11' 'sdl2-compat' 'hidapi' 'bluez-libs'
+         'dbus' 'gstreamer' 'gst-plugins-base-libs' 'glib2' 'libjpeg-turbo' 'zlib'
+         'opencv' 'onnxruntime-cpu' 'ceres-solver')
+conflicts=('monado')
+#'doxygen' #When building docs
+makedepends=('eigen' 'ninja' 'shaderc' 'cmake' 'git' 'vulkan-headers' 'python' 'wayland-protocols')
+optdepends=('libuvc: optical tracking support (must be present at build time)'
+            'opencv: optical tracking support (must be present at build time)'
+            'onnxruntime: optical hand tracking support (must be present at build time)'
+            'librealsense: intel realsense camera support (must be present at build time)'
+            'libsurvive-git: lighthouse positional tracking support (must be present at build time)'
+            'openhmd: additional hardware support (Oculus Rift, Nolo) (must be present at build time)'
+            'basalt-monado-git: experimental SLAM tracking through basalt'
+            'percetto: tracing support for performance debugging (must be present at build time)')
+provides=("openxr-runtime" "monado=${pkgver}")
+install=monado.install
+
+license=('BSL-1.0')
+
+pkgver() {
+  cd "$_srcdir"
+  { git describe --long --tags 2>/dev/null ||
+    printf '0.r%s.g%s\n' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"; } |
+    sed 's/\([^-]*-g\)/r\1/;s/-/./g;s/^v//'
+}
+
+build() {
+  cmake \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_INSTALL_PREFIX=/usr/ \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -GNinja -B"$srcdir"/monado-build -S "$_srcdir" \
+    -DXRT_HAVE_SYSTEM_CJSON:BOOL='OFF' \
+    -DXRT_BUILD_DRIVER_CV10:BOOL='ON'
+
+  ninja -C "$srcdir"/monado-build
+}
+
+package() {
+  cd "$srcdir"/monado-build
+  DESTDIR="$pkgdir" ninja install
+
+  install -Dm644 "$startdir/70-monado-cv10.rules" "$pkgdir/usr/lib/udev/rules.d/70-monado-cv10.rules"
+  install -Dm644 "$startdir/70-xrhardware.rules" "$pkgdir/usr/lib/udev/rules.d/70-xrhardware.rules"
+  install -Dm644 "$startdir/60-monado-openxr.conf" "$pkgdir/usr/lib/environment.d/60-monado-openxr.conf"
+  install -Dm644 "$_srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -117,3 +117,16 @@ vk_layer_settings.txt
 
 # Kotlin
 .kotlin
+
+# Local analysis docs and workbench state
+/analysis/
+/.workbuddy/
+
+# Local packaging build products (makepkg src/ and pkg/ trees, build dirs, outputs)
+/pkg/*/src/
+/pkg/*/pkg/
+/pkg/*/monado/
+/pkg/*/build-bin/
+/pkg/*/unpack/
+/pkg/*/*.pkg.tar.zst
+/pkg/*/*.pkg.tar.zst.sig
