@@ -10,7 +10,7 @@ url='https://monado.dev'
 depends=('openxr' 'vulkan-icd-loader' 'libgl' 'wayland' 'libcap' 'libbsd' 'libdrm' 'openvr'
          'libusb' 'systemd-libs' 'libxcb' 'libx11' 'sdl2-compat' 'hidapi' 'bluez-libs'
          'dbus' 'gstreamer' 'gst-plugins-base-libs' 'glib2' 'libjpeg-turbo' 'zlib'
-         'opencv' 'onnxruntime-cpu' 'ceres-solver')
+         'opencv' 'onnxruntime-cpu' 'ceres-solver' 'qt6-base')
 conflicts=('monado')
 #'doxygen' #When building docs
 makedepends=('eigen' 'ninja' 'shaderc' 'cmake' 'git' 'vulkan-headers' 'python' 'wayland-protocols')

@@ -39,6 +39,7 @@ pkgbase = monado-git
 	depends = opencv
 	depends = onnxruntime-cpu
 	depends = ceres-solver
+	depends = qt6-base
 	optdepends = libuvc: optical tracking support (must be present at build time)
 	optdepends = opencv: optical tracking support (must be present at build time)
 	optdepends = onnxruntime: optical hand tracking support (must be present at build time)
